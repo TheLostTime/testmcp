@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""
+图片水印去除工具
+使用 OpenCV 的 inpainting 算法智能去除水印
+"""
+
+import cv2
+import numpy as np
+import sys
+from pathlib import Path
+
+
+class WatermarkRemover:
+    def __init__(self, image_path):
+        self.image_path = image_path
+        self.image = cv2.imread(str(image_path))
+        if self.image is None:
+            raise ValueError(f"无法读取图片: {image_path}")
+
+        self.mask = None
+        self.drawing = False
+        self.ix, self.iy = -1, -1
+        self.brush_size = 15
+
+    def select_region(self):
+        """让用户通过鼠标框选水印区域"""
+        print("=" * 50)
+        print("水印去除工具")
+        print("=" * 50)
+        print("操作说明:")
+        print("  - 鼠标左键拖动: 绘制水印区域")
+        print("  - 鼠标右键: 调整画笔大小")
+        print("  - 按 'r' 键: 重置选择")
+        print("  - 按 'q' 键: 完成选择并去除水印")
+        print("  - 按 'ESC' 键: 退出程序")
+        print("=" * 50)
+
+        self.mask = np.zeros(self.image.shape[:2], dtype=np.uint8)
+
+        window_name = "选择水印区域 - 按 'q' 完成选择"
+        cv2.namedWindow(window_name)
+        cv2.setMouseCallback(window_name, self.mouse_callback)
+
+        while True:
+            display = self.image.copy()
+            # 显示已选择的区域
+            mask_display = cv2.cvtColor(self.mask * 255, cv2.COLOR_GRAY2BGR)
+            cv2.addWeighted(display, 1.0, mask_display, 0.5, 0, display)
+
+            # 显示画笔大小信息
+            cv2.putText(display, f"Brush size: {self.brush_size}",
+                       (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
+
+            cv2.imshow(window_name, display)
+            key = cv2.waitKey(1) & 0xFF
+
+            if key == ord('q'):
+                break
+            elif key == ord('r'):
+                self.mask = np.zeros(self.image.shape[:2], dtype=np.uint8)
+            elif key == 27:  # ESC
+                cv2.destroyAllWindows()
+                sys.exit(0)
+
+        cv2.destroyAllWindows()
+        return self.mask.sum() > 0
+
+    def mouse_callback(self, event, x, y, flags, param):
+        """鼠标事件处理"""
+        if event == cv2.EVENT_LBUTTONDOWN:
+            self.drawing = True
+            self.ix, self.iy = x, y
+
+        elif event == cv2.EVENT_MOUSEMOVE:
+            if self.drawing:
+                cv2.circle(self.mask, (x, y), self.brush_size, 255, -1)
+
+        elif event == cv2.EVENT_LBUTTONUP:
+            self.drawing = False
+            cv2.circle(self.mask, (x, y), self.brush_size, 255, -1)
+
+        elif event == cv2.EVENT_RBUTTONDOWN:
+            # 右键调整画笔大小
+            self.brush_size = max(5, min(50, self.brush_size + 5))
+
+    def remove_watermark(self, method='telea'):
+        """
+        使用 inpainting 算法去除水印
+
+        参数:
+            method: 'telea' 或 'ns' (Navier-Stokes)
+        """
+        if self.mask is None or self.mask.sum() == 0:
+            raise ValueError("请先选择水印区域")
+
+        # 确保mask是单通道
+        mask_binary = (self.mask > 0).astype(np.uint8) * 255
+
+        if method == 'telea':
+            # Telea method - 通常效果更好
+            result = cv2.inpaint(self.image, mask_binary, 3, cv2.INPAINT_TELEA)
+        else:
+            # Navier-Stokes method
+            result = cv2.inpaint(self.image, mask_binary, 3, cv2.INPAINT_NS)
+
+        return result
+
+    def save_result(self, output_path):
+        """保存处理后的图片"""
+        cv2.imwrite(str(output_path), self.result)
+        print(f"已保存到: {output_path}")
+
+    def process(self, output_path, method='telea'):
+        """完整的处理流程"""
+        # 1. 选择水印区域
+        has_selection = self.select_region()
+
+        if not has_selection:
+            print("未选择任何区域")
+            return False
+
+        # 2. 去除水印
+        print(f"正在使用 {method} 方法去除水印...")
+        self.result = self.remove_watermark(method)
+
+        # 3. 保存结果
+        self.save_result(output_path)
+
+        # 4. 显示结果对比
+        self.show_comparison()
+
+        return True
+
+    def show_comparison(self):
+        """显示处理前后对比"""
+        comparison = np.hstack([self.image, self.result])
+        cv2.imshow("Before | After", comparison)
+        print("按任意键关闭对比窗口")
+        cv2.waitKey(0)
+        cv2.destroyAllWindows()
+
+
+def main():
+    if len(sys.argv) < 2:
+        print("用法: python watermark_remover.py <图片路径> [输出路径]")
+        print("示例: python watermark_remover.py input.jpg output.jpg")
+        print("\n提示: 也可以直接在代码中指定路径")
+        sys.exit(1)
+
+    input_path = Path(sys.argv[1])
+    output_path = Path(sys.argv[2]) if len(sys.argv) > 2 else input_path.parent / f"{input_path.stem}_no_watermark{input_path.suffix}"
+
+    print(f"输入图片: {input_path}")
+    print(f"输出图片: {output_path}")
+
+    try:
+        remover = WatermarkRemover(input_path)
+        remover.process(output_path)
+        print("处理完成!")
+    except Exception as e:
+        print(f"错误: {e}")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
