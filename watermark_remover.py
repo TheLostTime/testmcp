@@ -116,6 +116,74 @@ class WatermarkRemover:
         elif event == cv2.EVENT_RBUTTONDOWN:
             self.brush_size = max(5, min(50, self.brush_size + 5))
 
+    def detect_watermark_auto(self, sensitivity=0.7):
+        h, w = self.image.shape[:2]
+        gray = cv2.cvtColor(self.image, cv2.COLOR_BGR2GRAY)
+
+        edges = cv2.Canny(gray, 50, 150)
+
+        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (15, 5))
+        dilated = cv2.dilate(edges, kernel, iterations=2)
+
+        num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(dilated, connectivity=8)
+
+        candidates = []
+        total_area = h * w
+
+        for i in range(1, num_labels):
+            x, y, bw, bh, area = stats[i]
+            if area < total_area * 0.001:
+                continue
+            if area > total_area * 0.3:
+                continue
+            aspect_ratio = bw / max(bh, 1)
+            if aspect_ratio < 0.2 or aspect_ratio > 10:
+                continue
+
+            center_y = y + bh / 2
+            pos_score = 0.0
+            if center_y > h * 0.75:
+                pos_score += 3.0
+            elif center_y > h * 0.6:
+                pos_score += 1.5
+            elif center_y < h * 0.15:
+                pos_score += 1.0
+
+            center_x = x + bw / 2
+            if center_x < w * 0.2 or center_x > w * 0.8:
+                pos_score += 1.0
+
+            edge_density = area / max(bw * bh, 1)
+            density_score = edge_density * 2.0
+
+            score = pos_score + density_score
+            candidates.append({
+                'x': x, 'y': y, 'w': bw, 'h': bh,
+                'area': area, 'score': score,
+                'center_x': center_x, 'center_y': center_y
+            })
+
+        candidates.sort(key=lambda c: c['score'], reverse=True)
+
+        mask = np.zeros((h, w), dtype=np.uint8)
+        top_n = max(1, int(len(candidates) * 0.3))
+        selected = candidates[:top_n]
+
+        for c in selected:
+            pad = 5
+            x1 = max(0, c['x'] - pad)
+            y1 = max(0, c['y'] - pad)
+            x2 = min(w, c['x'] + c['w'] + pad)
+            y2 = min(h, c['y'] + c['h'] + pad)
+            mask[y1:y2, x1:x2] = 255
+
+        if mask.sum() > 0:
+            kernel_close = cv2.getStructuringElement(cv2.MORPH_RECT, (10, 10))
+            mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel_close)
+
+        self.mask = mask
+        return len(selected) > 0
+
     def remove_watermark(self, method='telea'):
         if self.mask is None or self.mask.sum() == 0:
             raise ValueError("请先选择水印区域")
@@ -136,8 +204,17 @@ class WatermarkRemover:
         else:
             print(f"保存失败: {output_path}")
 
-    def process(self, output_path, method='telea'):
-        has_selection = self.select_region()
+    def process(self, output_path, method='telea', auto_detect=False):
+        if auto_detect:
+            print("正在自动检测水印区域...")
+            has_selection = self.detect_watermark_auto()
+            if has_selection:
+                print(f"检测到水印区域")
+            else:
+                print("未能自动检测到水印，将使用手动选择模式")
+                has_selection = self.select_region()
+        else:
+            has_selection = self.select_region()
 
         if not has_selection:
             print("未选择任何区域")
@@ -161,21 +238,32 @@ class WatermarkRemover:
 
 
 def main():
-    if len(sys.argv) < 2:
-        print("用法: python watermark_remover.py <图片路径> [输出路径]")
-        print("示例: python watermark_remover.py input.jpg output.jpg")
+    args = sys.argv[1:]
+    auto_detect = False
+
+    if '--auto' in args:
+        auto_detect = True
+        args.remove('--auto')
+
+    if len(args) < 1:
+        print("用法: python watermark_remover.py <图片路径> [输出路径] [--auto]")
+        print("示例:")
+        print("  python watermark_remover.py input.jpg output.jpg")
+        print("  python watermark_remover.py input.jpg --auto  (自动检测水印)")
         print("\n提示: 也可以直接在代码中指定路径")
         sys.exit(1)
 
-    input_path = Path(sys.argv[1])
-    output_path = Path(sys.argv[2]) if len(sys.argv) > 2 else input_path.parent / f"{input_path.stem}_no_watermark{input_path.suffix}"
+    input_path = Path(args[0])
+    output_path = Path(args[1]) if len(args) > 1 else input_path.parent / f"{input_path.stem}_no_watermark{input_path.suffix}"
 
     print(f"输入图片: {input_path}")
     print(f"输出图片: {output_path}")
+    if auto_detect:
+        print("模式: 自动检测水印")
 
     try:
         remover = WatermarkRemover(input_path)
-        remover.process(output_path)
+        remover.process(output_path, auto_detect=auto_detect)
         print("处理完成!")
     except Exception as e:
         print(f"错误: {e}")
