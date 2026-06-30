@@ -59,19 +59,30 @@ class WatermarkRemover:
         print("  - 按 'ESC' 键: 退出程序")
         print("=" * 50)
 
-        self.mask = np.zeros(self.image.shape[:2], dtype=np.uint8)
-
         window_name = "Watermark Remover - Press 'q' to finish"
         cv2.namedWindow(window_name)
         cv2.setMouseCallback(window_name, self.mouse_callback)
 
+        self.mask = np.zeros(self.image.shape[:2], dtype=np.uint8)
+        self.mouse_x, self.mouse_y = -1, -1
+
         while True:
             display = self.image.copy()
-            mask_display = cv2.cvtColor(self.mask * 255, cv2.COLOR_GRAY2BGR)
-            cv2.addWeighted(display, 1.0, mask_display, 0.5, 0, display)
+
+            mask_binary = (self.mask > 0).astype(np.uint8)
+            if mask_binary.sum() > 0:
+                overlay = display.copy()
+                overlay[mask_binary > 0] = [0, 0, 255]
+                cv2.addWeighted(overlay, 0.4, display, 0.6, 0, display)
+
+                contours, _ = cv2.findContours(mask_binary, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                cv2.drawContours(display, contours, -1, (0, 255, 255), 2)
 
             cv2.putText(display, f"Brush size: {self.brush_size}",
                        (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
+
+            if self.mouse_x >= 0 and self.mouse_y >= 0:
+                cv2.circle(display, (self.mouse_x, self.mouse_y), self.brush_size, (0, 255, 0), 2)
 
             cv2.imshow(window_name, display)
             key = cv2.waitKey(1) & 0xFF
@@ -88,9 +99,12 @@ class WatermarkRemover:
         return self.mask.sum() > 0
 
     def mouse_callback(self, event, x, y, flags, param):
+        self.mouse_x, self.mouse_y = x, y
+
         if event == cv2.EVENT_LBUTTONDOWN:
             self.drawing = True
             self.ix, self.iy = x, y
+            cv2.circle(self.mask, (x, y), self.brush_size, 255, -1)
 
         elif event == cv2.EVENT_MOUSEMOVE:
             if self.drawing:
@@ -98,7 +112,6 @@ class WatermarkRemover:
 
         elif event == cv2.EVENT_LBUTTONUP:
             self.drawing = False
-            cv2.circle(self.mask, (x, y), self.brush_size, 255, -1)
 
         elif event == cv2.EVENT_RBUTTONDOWN:
             self.brush_size = max(5, min(50, self.brush_size + 5))
